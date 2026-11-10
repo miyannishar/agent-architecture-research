@@ -22,7 +22,7 @@ Weeks 8–9 concentrated on making the experiment workflow more reproducible and
 
 The product keeps the researcher-facing interface separate from experiment execution. The Next.js frontend collects run settings and presents results; the FastAPI backend validates the request, loads a dataset sample, invokes the selected agent architectures, computes summaries, and persists run artifacts. Agent implementations remain in the backend, while dataset loading and identity checks live in `backend/benchmarks.py`.
 
-This separation has three practical benefits. First, it keeps model credentials and benchmark execution on the server instead of exposing them in the browser. Second, the backend can apply run limits and a server-side feature gate before any model calls are made. Third, adding a dataset loader or architecture can extend the experiment service without redesigning the dashboard’s basic configuration and result-review workflow.
+This separation has three practical benefits. First, it keeps model credentials and benchmark execution on the server instead of exposing them in the browser. Second, the backend can apply request and call limits before any model calls are made. Third, adding a dataset loader or architecture can extend the experiment service without redesigning the dashboard’s basic configuration and result-review workflow.
 
 The current endpoint runs a bounded interactive comparison. Larger sweeps across many questions and agent counts should use the batch runner or a future background-job workflow rather than a single long dashboard request.
 
@@ -125,7 +125,7 @@ The screenshot documents the initial experiment-setup view; it is not a screensh
 
 ## 7. Next Steps: Validation and Research Roadmap
 
-1. **Run a small real-model pilot.** In a controlled environment, enable the benchmark gate and run five GSM8K questions across the baseline and selected architectures. Confirm the configured model, dataset fingerprint, seed, and planned call count before scaling up.
+1. **Run a small real-model pilot.** In a controlled environment with `LLM_API_KEY` configured, run five GSM8K questions across the baseline and selected architectures. Confirm the configured model, dataset fingerprint, seed, and planned call count before scaling up.
 2. **Validate the saved artifacts.** Check that every saved question ID and gold answer corresponds to the recorded dataset fingerprint. Review error rates, missing final-answer markers, per-agent traces, usage totals, and summary calculations.
 3. **Resolve the old pilot’s status.** Recover its source dataset and sampling metadata if available; otherwise document it as unverifiable and retain it outside the validated results set.
 4. **Scale the GSM8K study.** Use the batch runner for the planned agent-count sweep (1, 2, 3, and 5 where supported), multiple random seeds, and both normal and output-token-cap conditions. Preserve each run’s metadata and artifacts.

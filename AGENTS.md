@@ -14,6 +14,7 @@ Run each service from its own directory:
 - Frontend development: `cd frontend && npm install && npm run dev`
 - Frontend checks: `cd frontend && npm run lint` and `npm run build`
 - Benchmarks: from `backend/`, set `LLM_API_KEY` and run `python run_experiments.py --n 50`. Optional `--token-budget 3000` divides a completion-token cap across calls; it does not equalize prompt tokens or total compute.
+- Multi-run analysis: from `backend/`, pass fingerprinted run JSONL files to `python analyze_results.py results/run_a.jsonl results/run_b.jsonl --output-prefix results/analysis/gsm8k`. Mixed dataset identities and incomplete provenance are rejected by default; legacy files require the exploratory-only `--allow-incomplete-provenance` flag.
 
 The dashboard reads `NEXT_PUBLIC_BACKEND_URL`, defaulting to `http://localhost:8000`. Backend environment examples are in `backend/.env.example`; keep real keys in local environment files and never commit them. Without `LLM_API_KEY`, the one-off API uses mock responses; benchmark runs reject mock mode and require `LLM_API_KEY`. The benchmark endpoint is available without an enable flag and can incur provider charges.
 
@@ -23,7 +24,7 @@ Keep backend Python organized around the existing modules: API concerns in `main
 
 ## Testing and Validation
 
-There is no automated test suite currently. For frontend changes, run `npm run lint` and `npm run build` from `frontend/`. For backend changes, start the API and check `GET /` and `POST /api/run-test`; use real credentials for meaningful model checks. Benchmark runs can incur API cost and write generated files under `backend/results/`.
+For backend benchmark and analysis checks, run `python -m unittest discover -s backend/tests -v`; these tests stub provider calls and do not incur API cost. For frontend changes, run `npm run lint` and `npm run build` from `frontend/`. For API changes, check `GET /` and `POST /api/run-test`; use real credentials only when a live model check is needed. Benchmark runs can incur API cost and write generated files under `backend/results/`.
 
 ## Commits and Pull Requests
 
