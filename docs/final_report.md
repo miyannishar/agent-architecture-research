@@ -9,22 +9,32 @@ Fisk University<br>
 
 # Final Report
 
-**Report date:** November 28, 2026<br>
+**Report date:** November 29, 2026<br>
 **Repository:** [miyannishar/agent-architecture-research](https://github.com/miyannishar/agent-architecture-research)
 
 ## Abstract
 
 This project asked whether multi-agent Large Language Model (LLM) systems reason better than a single agent once their extra computation is counted. Over the semester I built a controlled research platform with four architectures (single agent, parallel voting, sequential review, and debate). All four share one model, one prompt format, and one grading function. The platform has a FastAPI backend, a Next.js dashboard, a batch experiment runner, and a statistical analyzer.
 
-I evaluated it on the three benchmarks named in the proposal (GSM8K, MMLU-Pro, and BIG-Bench Hard) with Claude Haiku 4.5. Each benchmark used 6 configurations × 50 questions × 5 random seeds. GSM8K was also run under an equal output-token budget. In total: 6,000 graded results, 20,000 model calls, no API errors, and an estimated model cost of $41.
+I evaluated it on the three benchmarks named in the proposal (GSM8K, MMLU-Pro, and BIG-Bench Hard) with Claude Haiku 4.5. Each benchmark used 6 configurations × 50 questions × 5 random seeds. GSM8K was also run under an output-token cap. Because capping output alone does not equalize total compute, the main equal-compute result compares every system with self-consistency voting at the same **total** tokens (input + output) on all three benchmarks. In total: 6,000 graded results, 20,000 real model calls, no API errors, and an estimated model cost of $41.
 
 The main findings:
 
-1. **Multi-agent systems helped only when the single agent had room to improve.** On GSM8K the single agent scored 98.4%, and no architecture improved on it (best: +0.4 percentage points, not significant). On BBH (single agent 88.0%), debate added +4.4 points (Holm-adjusted p = 0.037). On MMLU-Pro (single agent 74.8%), three-agent voting added **+7.2 points** (82.0%, Holm p = 0.001), and five-agent voting and debate also improved significantly.
-2. **Returns diminished quickly, and some extra agents made things worse.** Three voters beat five voters on both MMLU-Pro and BBH, even though five voters cost 67% more. Two-agent sequential review never helped. Debate matched or slightly exceeded voting, but it cost 2.5–2.8× more than three-agent voting.
-3. **Under an equal output budget, every additional call hurt** (GSM8K). With 1,200 output tokens shared per question, accuracy fell to 93.2% for three-stage review, 83.2% for five voters, and 4.8% for debate, mostly because answers were cut off.
+1. **Multi-agent systems helped only when the single agent had room to improve.** On GSM8K the single agent scored 98.4%, and no architecture improved on it (best: +0.4 percentage points, not significant). On BBH (single agent 88.0%), debate added +4.4 points (Holm-adjusted p = 0.037). On MMLU-Pro (single agent 74.8%), three-agent voting added **+7.2 points** (82.0%, Holm p = 0.001), and five-agent voting and debate also improved significantly. A second measurement of three voters on the same questions scored 77.6%, so the realistic gain is about +5 points.
+2. **At equal total compute, no collaborative architecture beat plain voting.** Matched on total tokens (input + output), debate and sequential review did not reliably outperform self-consistency (independent answers plus a majority vote). On MMLU-Pro, debate used 2.4× the tokens of five voters and scored 80.0% vs. 80.4%. Two-agent review scored 3.6 points below voting at the same tokens.
+3. **Returns diminished quickly.** Comparing 3 and 5 voters on the same recorded samples, the extra two voters added +2.8 points on MMLU-Pro (p = 0.016), +0.4 on BBH, and 0 on GSM8K, for 67% more cost. A single reviewer broke about as many answers as it fixed.
+4. **Splitting a capped output budget across agents hurt** (GSM8K). With 1,200 output tokens shared per question, accuracy fell to 83.2% for five voters and 4.8% for debate, because answers were cut off. This cap did not equalize total compute (input tokens still varied 10×), so it is reported as a stress test, not as the equal-compute result.
 
-The most cost-effective multi-agent design was **three-agent parallel voting**. It cost about 3× a single agent, added almost no wall-clock latency, and gave the largest significant gain where a gain was possible. The answer to the research question is therefore conditional: extra agents are worth paying for on tasks where a single model is clearly below the ceiling, the benefit plateaus at about three agents, and splitting a fixed budget across agents is harmful.
+The answer to the research question is therefore conditional: extra calls are worth paying for on tasks where a single model is clearly below the ceiling. The simplest way to spend them, independent voting, was as good as or better than debate or review at the same total compute, and its benefit flattens after a few voters.
+
+### Response to the midterm review
+
+| Midterm feedback | What changed in this final report |
+|---|---|
+| No actual benchmark experiments or quantitative comparison results. | 6,000 graded results on three benchmarks (6 configurations × 50 questions × 5 seeds each), with accuracy, tokens, latency, and cost, paired significance tests, and bootstrap intervals (Sections 2.5–2.8). |
+| Multi-agent architectures not systematically validated with real LLM responses. | All results come from 20,000 real Claude Haiku 4.5 calls with 0 API errors. Mock responses are blocked in benchmark mode. Every result row keeps the model ID, dataset hash, and each agent's answer (Section 2.2), and live dashboard runs are shown in Figures A–C. |
+| MMLU-Pro and BIG-Bench Hard integration incomplete. | Both loaders are complete and tested, and both benchmarks were run in full: 1,500 results each (Section 2.7). |
+| Limiting output tokens alone does not guarantee equal total compute. | Agreed. The output cap is now labelled a stress test, and its realized total tokens are reported (they differed 10×, Section 2.6). The equal-compute result is a new comparison matched on **total** tokens, input + output, against self-consistency voting, on all three benchmarks (Section 2.8). |
 
 ---
 
@@ -74,7 +84,7 @@ The finished system has six parts, all sharing the same agent code:
   - *Debate (N, 1 round):* N agents answer, then each revises after reading the others' solutions. The final answer is the majority of the revised answers (2N calls in total).
 - **`backend/benchmarks.py`** loads GSM8K, MMLU-Pro, and BBH. Each is downloaded once, cached, and fingerprinted with SHA-256. Each question is returned as `{id, prompt, answer, group}`, where `group` is the label used for breakdowns: the GSM8K difficulty bucket, the MMLU-Pro subject category, or the BBH task.
 - **`backend/run_experiments.py`** is the batch runner. Every configuration in a run receives the same seeded questions, so comparisons are paired. Each result row records the run ID, seed, model, dataset fingerprint, compute mode, token cap, group, tokens, cost, latency, and the per-agent trace. Failed calls are stored as errors and excluded from accuracy, so they are never graded as wrong answers.
-- **`backend/analyze_results.py`** combines runs. It reports per-run accuracy, a hierarchical bootstrap interval (resampling seeds, then questions), a run-level sign-flip test, an exact McNemar test on paired items, and Holm-adjusted p-values. It refuses to mix runs with different datasets, models, or compute modes. **`backend/breakdown.py`** reports accuracy by group and counts sequential-review "flips" (a correct first answer changed to a wrong final answer, and the reverse).
+- **`backend/analyze_results.py`** combines runs. It reports per-run accuracy, a hierarchical bootstrap interval (resampling seeds, then questions), a run-level sign-flip test, an exact McNemar test on paired items, and Holm-adjusted p-values. It refuses to mix runs with different datasets, models, or compute modes. **`backend/compute_matched.py`** compares each system with self-consistency voting at the same total tokens (Section 2.8). **`backend/breakdown.py`** reports accuracy by group and counts sequential-review "flips" (a correct first answer changed to a wrong final answer, and the reverse).
 - **Dashboard and API** (`frontend/`, `backend/main.py`) let a user run a single architecture on any prompt, or run a small paired GSM8K benchmark from the browser, showing calls, tokens, latency, and cost. Demo videos from earlier stages are in `docs/videos/`.
 
 The screenshots below were taken from the final version of the dashboard, running locally against the real model (Claude Haiku 4.5) on 29 Nov 2026.
@@ -93,7 +103,7 @@ The screenshots below were taken from the final version of the dashboard, runnin
 
 Earlier versions of the dashboard are shown in the progress reports (`docs/screenshots/benchmark-dashboard.png`, `docs/screenshots/progress-report-5-research-demo.png`).
 
-The offline test suite now has 21 tests, covering statistics, run validation, provenance, dataset prompt and answer construction, and the breakdown. None of them call the model.
+The offline test suite now has 22 tests, covering statistics, run validation, provenance, dataset prompt and answer construction, and the breakdown. None of them call the model.
 
 ### 2.3 Problems found and fixed before the main runs
 
@@ -111,7 +121,8 @@ The offline test suite now has 21 tests, covering statistics, run validation, pr
 | Sample | 50 questions per seed; seeds 11, 23, 37, 41, 53 (250 question slots per configuration per benchmark) |
 | Configurations | `single_agent:1`, `parallel_voting:3`, `parallel_voting:5`, `sequential_review:2`, `sequential_review:3`, `debate:3` (1 round) |
 | Normal condition | Each system uses what it needs, up to 1,024 output tokens per call (GSM8K, BBH) or 2,048 (MMLU-Pro) |
-| Equal output budget (GSM8K only) | 1,200 output tokens per question, split evenly across a system's calls: single 1,200; review-2 600; voting-3 and review-3 400; voting-5 240; debate-3 200 per call |
+| Output-only cap (GSM8K only, stress test) | 1,200 output tokens per question, split evenly across a system's calls: single 1,200; review-2 600; voting-3 and review-3 400; voting-5 240; debate-3 200 per call. Input tokens are not capped. |
+| Equal total compute (all three benchmarks) | Each system compared with self-consistency voting using the same mean total tokens (input + output), computed from the recorded normal-condition runs (Section 2.8) |
 | Scale | 6,000 graded results, 20,000 model calls, **0 API errors**. Estimated cost at the configured Haiku 4.5 prices: GSM8K $13.64, MMLU-Pro $16.73, BBH $10.66 (total ≈ $41) |
 | Run date | November 28, 2026 |
 
@@ -128,13 +139,13 @@ For GSM8K, the 1,200-token budget was chosen to be generous for one agent. The s
 | Parallel voting, 5 | 98.4% | 95.2–100% | 0 / 0 | 5 | 1,636 | 2.10 s | $0.00577 | 5.0× |
 | Debate, 3 | 98.8% | 96.4–100% | 1 / 0 | 6 | 4,444 | 6.06 s | $0.01144 | 9.9× |
 
-No multi-agent configuration differed significantly from the single agent. The paired differences ranged from −0.4 to +0.4 points, every exact McNemar p-value was 1.0, and every paired 95% bootstrap interval included zero. The single agent missed only 4 of 250 question slots, and at least one of those has a disputed reference answer (Section 2.8). This benchmark is at the ceiling for this model.
+No multi-agent configuration differed significantly from the single agent. The paired differences ranged from −0.4 to +0.4 points, every exact McNemar p-value was 1.0, and every paired 95% bootstrap interval included zero. The single agent missed only 4 of 250 question slots, and at least one of those has a disputed reference answer (Section 2.9). This benchmark is at the ceiling for this model.
 
-### 2.6 GSM8K, equal output budget
+### 2.6 GSM8K, output-only cap (stress test)
 
-![Accuracy by architecture, with and without an equal output budget](figures/final_accuracy_by_condition.png)
+![Accuracy by architecture, with and without an output cap](figures/final_accuracy_by_condition.png)
 
-*Figure 1. GSM8K accuracy of each configuration on the same 250 question slots. Blue circles: normal condition. Orange diamonds: 1,200-token output budget shared across a system's calls. Text at right: normal → budget accuracy, and mean tokens per question in the normal condition.*
+*Figure 1. GSM8K accuracy of each configuration on the same 250 question slots. Blue circles: normal condition. Orange diamonds: 1,200-token output cap shared across a system's calls. Text at right: normal → budget accuracy, and mean tokens per question in the normal condition.*
 
 | Configuration | Tokens per call | Accuracy | Change vs. single | Gained / lost | Empty answers | McNemar p (Holm) |
 |---|---:|---:|---:|---:|---:|---:|
@@ -146,6 +157,19 @@ No multi-agent configuration differed significantly from the single agent. The p
 | Debate, 3 | 200 | 4.8% | −93.6 pp | 0 / 234 | 237 | **< 0.0001** |
 
 Under a shared budget, **accuracy fell as the number of calls grew**. Once the per-call allowance dropped near or below the length of a normal solution (about 210 tokens for one solve, and more for a debate critique), agents were cut off before writing a final answer. "Empty answers" counts these cut-off results, and they explain nearly all of the losses. The losses were in the same direction in all 5 seeds. The run-level sign-flip test gave p = 0.0625, the smallest value it can produce with 5 seeds (2/2⁵). The item-level McNemar tests are highly significant after Holm correction.
+
+**This cap did not give equal total compute.** It limits only the tokens a system writes. The tokens it reads still grow with every call: reviewers read the previous solution, and debaters read all the other agents' solutions. The realized totals under the cap were:
+
+| Configuration (output cap 1,200) | Input tokens | Output tokens | Total tokens | Total vs. single |
+|---|---:|---:|---:|---:|
+| Single agent | 120 | 208 | 328 | 1.0× |
+| Sequential review, 2 | 467 | 468 | 935 | 2.9× |
+| Parallel voting, 3 | 361 | 620 | 982 | 3.0× |
+| Parallel voting, 5 | 602 | 950 | 1,552 | 4.7× |
+| Sequential review, 3 | 862 | 728 | 1,589 | 4.8× |
+| Debate, 3 | 2,423 | 1,129 | 3,551 | 10.8× |
+
+So even while losing accuracy, debate used 10.8× the single agent's total tokens. The result above therefore shows only what happens when a fixed output allowance is split evenly between agents. It is not a test at equal compute. That test is in Section 2.8.
 
 ### 2.7 MMLU-Pro and BBH, normal condition
 
@@ -181,7 +205,37 @@ On MMLU-Pro, voting-3, voting-5, and debate improved in all five seeds. Their ru
 
 **Latency.** Voting runs its agents in parallel, so its wall-clock time stayed close to the single agent's on every benchmark (MMLU-Pro 5.7 s vs. 5.2 s) even though it cost 3–5× more. Sequential review and debate run in stages, which made them 2–3× slower.
 
-### 2.8 Task difficulty and failure analysis
+### 2.8 Equal total compute: each system vs. self-consistency at the same total tokens
+
+**Method.** To compare systems at equal compute, I matched them on **total tokens per question, input plus output**, which is what the API bills and what the model actually processes. The baseline is self-consistency (Wang et al., 2023): k independent answers from the single-agent prompt, then a majority vote. It is the standard compute-matched baseline for multi-agent debate (Wang et al., 2024), because any extra budget can always be spent on more independent samples. No new model calls were needed. Every five-voter row already stores all five agents' answers, so the vote of the first k answers gives self-consistency for k = 1 to 5 on exactly the same questions. By symmetry, k voters use k/5 of that question's measured five-voter tokens. A system that used T tokens on average is compared with the mix of the two neighbouring k values that uses the same T on average. Debate used more tokens than five voters on every benchmark, so it is compared with k = 5. That favours debate, because its baseline gets less compute. `backend/compute_matched.py` does this and reports a paired bootstrap interval over questions.
+
+![Accuracy vs. total tokens, with the self-consistency curve](figures/final_compute_matched.png)
+
+*Figure 3. Accuracy against mean total tokens per question (input + output, log scale), normal condition, 250 paired question slots per point. Grey line: self-consistency with k = 1–5 voters, from the recorded five-voter answers. A point above the line beats voting at the same compute; a point below it loses. The hollow square is the separately run three-voter configuration (the same method as k = 3 on the line).*
+
+| Benchmark | Configuration | Accuracy | Mean total tokens | Voting at the same tokens | Difference (95% CI) |
+|---|---|---:|---:|---:|---:|
+| MMLU-Pro | Single agent (temperature 0) | 74.8% | 866 | 78.4% (k = 1) | −3.6 (−7.6, 0.0) |
+| | Sequential review, 2 | 74.4% | 2,223 | 78.0% (k = 2–3) | **−3.6 (−7.1, −0.2)** |
+| | Sequential review, 3 | 78.0% | 3,499 | 79.6% (k = 4–5) | −1.6 (−4.8, +1.5) |
+| | Debate, 3 | 80.0% | 10,268 | 80.4% (k = 5, 2.4× fewer tokens) | −0.4 (−3.6, +2.4) |
+| BBH | Single agent (temperature 0) | 88.0% | 523 | 86.8% (k = 1) | +1.2 (−2.0, +4.4) |
+| | Sequential review, 2 | 89.2% | 1,411 | 88.3% (k = 2–3) | +0.9 (−1.7, +3.7) |
+| | Sequential review, 3 | 89.6% | 2,310 | 89.2% (k = 4–5) | +0.4 (−2.8, +3.8) |
+| | Debate, 3 | 92.4% | 6,491 | 89.2% (k = 5, 2.5× fewer tokens) | +3.2 (0.0, +6.4) |
+| GSM8K | Single agent (temperature 0) | 98.4% | 328 | 97.6% (k = 1) | +0.8 (0.0, +2.0) |
+| | Sequential review, 2 | 98.4% | 936 | 98.3% (k = 2–3) | +0.1 (0.0, +0.3) |
+| | Sequential review, 3 | 98.0% | 1,603 | 98.4% (k = 4–5) | −0.4 (−1.6, +0.8) |
+| | Debate, 3 | 98.8% | 4,444 | 98.4% (k = 5, 2.7× fewer tokens) | +0.4 (0.0, +1.2) |
+
+**Findings at equal total compute:**
+
+- **Collaboration did not beat independent voting.** No review or debate configuration was clearly better than self-consistency at the same total tokens. On MMLU-Pro, the benchmark with the most headroom, debate tied five voters while using 2.4× their tokens, and two-agent review was significantly worse than voting at equal tokens. On BBH, debate was 3.2 points above five voters, but the interval reaches zero, and debate had 2.5× more tokens than its baseline.
+- **Run-to-run noise is about the size of these differences.** The separately run three-voter configuration is the same method as k = 3 on the curve, yet it scored 82.0% vs. 77.6% on MMLU-Pro and 91.2% vs. 88.8% on BBH. Differences of up to about 4 points between separately sampled runs should therefore be treated as unresolved, even when a single bootstrap interval excludes zero. The headline "+7.2 points for three voters" in Section 2.7 is probably on the lucky side. Pooling both measurements of three voters gives about 79.8% on MMLU-Pro, +5.0 over the single agent.
+- **Diminishing returns, measured on the same samples.** On the curve, two extra voters (k = 3 → 5) added +2.8 points on MMLU-Pro (7 questions gained, 0 lost, exact McNemar p = 0.016), +0.4 on BBH (4 / 3, p = 1.0), and nothing on GSM8K. This replaces the earlier between-run comparison of the voting-3 and voting-5 configurations, which suggested that five voters were worse than three. That comparison mixed two independent samples and did not hold up on paired data.
+- **Part of the gain over the single agent is sampling, not collaboration.** The single agent runs at temperature 0. One temperature-0.7 sample scored 78.4% on MMLU-Pro vs. 74.8% (18 vs. 9 discordant questions, p = 0.12, not significant). On BBH and GSM8K the temperature-0 answer was slightly better. The comparisons against the single agent in Sections 2.5–2.7 should be read with this in mind.
+
+### 2.9 Task difficulty and failure analysis
 
 **Difficulty across benchmarks.** The clearest difficulty result compares benchmarks, because the benchmark itself was not chosen based on how the systems performed on it. The best multi-agent gain grew as the single agent's accuracy fell: about 0 points on GSM8K (98.4%), +4.4 on BBH (88.0%), and +7.2 on MMLU-Pro (74.8%) (Figure 2).
 
@@ -195,7 +249,7 @@ On MMLU-Pro, voting-3, voting-5, and debate improved in all five seeds. Their ru
 | BBH Dyck languages (n = 13) | 54% | 77% | 92% |
 | BBH/MMLU-Pro groups where the single agent scored 100% (16 groups, n = 142) | 100% | 99.3% | 100% |
 
-Grouping the 41 MMLU-Pro categories and BBH tasks by the single agent's own accuracy gives the same picture. Where it scored below 80% (14 groups, 189 questions), voting-3 raised accuracy from 63.0% to 75.1% and debate to 74.1%. Where it scored 80–99%, the gain was about 2 points. Where it scored 100%, nothing changed (voting-3 99.3%, debate 100%). This within-benchmark grouping is descriptive only. Groups selected for a low baseline tend to score better on any rerun (regression to the mean), so this grouping overstates the effect. The benchmark-level comparison above does not have that bias. On GSM8K, harder questions (5+ calculation steps) did not benefit more, because the single agent already solved 95% of them. Under the equal budget, the hardest GSM8K questions suffered most (voting-5 fell to 62.8% on 5+ step questions), because their solutions are longest and were cut off first.
+Grouping the 41 MMLU-Pro categories and BBH tasks by the single agent's own accuracy gives the same picture. Where it scored below 80% (14 groups, 189 questions), voting-3 raised accuracy from 63.0% to 75.1% and debate to 74.1%. Where it scored 80–99%, the gain was about 2 points. Where it scored 100%, nothing changed (voting-3 99.3%, debate 100%). This within-benchmark grouping is descriptive only. Groups selected for a low baseline tend to score better on any rerun (regression to the mean), so this grouping overstates the effect. The benchmark-level comparison above does not have that bias. On GSM8K, harder questions (5+ calculation steps) did not benefit more, because the single agent already solved 95% of them. Under the output cap, the hardest GSM8K questions suffered most (voting-5 fell to 62.8% on 5+ step questions), because their solutions are longest and were cut off first.
 
 **What the single agent missed on GSM8K.** The single agent missed 4 of 250 question slots:
 
@@ -209,7 +263,7 @@ Grouping the 41 MMLU-Pro categories and BBH tasks by the single agent's own accu
 | Benchmark | Review, 2: fixed / broke | Review, 3: fixed / broke |
 |---|---:|---:|
 | GSM8K (normal) | 0 / 0 | 1 / 2 |
-| GSM8K (equal budget) | 1 / 0 | 3 / 8 |
+| GSM8K (output cap) | 1 / 0 | 3 / 8 |
 | MMLU-Pro | 4 / 5 | 12 / 4 |
 | BBH | 6 / 3 | 9 / 5 |
 
@@ -217,13 +271,14 @@ A single reviewer broke about as many answers as it fixed on every benchmark. A 
 
 **Consistency across seeds.** Within each benchmark, all architectures followed the same seed-to-seed pattern. For example, on MMLU-Pro seed 53 was the hardest sample (single 70%, voting-3 78%) and seed 41 the easiest (82%, 86%); on BBH, seed 23 was the hardest for the single agent (78%) and seed 11 the easiest (96%). Most variation between seeds came from which questions were sampled, not from the architecture. This is why the analyzer treats seeds as the independent unit.
 
-### 2.9 Conclusions for the research question
+### 2.10 Conclusions for the research question
 
-1. **When do multi-agent architectures outperform a single agent?** When the single agent is clearly below the ceiling. With no compute limit, they gave no measurable gain on GSM8K (98.4%), a modest gain on BBH (+4.4 points for debate, 88.0%), and a clear gain on MMLU-Pro (+7.2 points for three-agent voting, 74.8%). The gains were concentrated in the subjects and tasks where the single agent was weakest, such as chemistry, law, long logical deductions, and bracket matching.
-2. **When do extra agents give diminishing or negative returns?** Very early. Going from three to five voters lowered accuracy on both MMLU-Pro (82.0% → 80.4%) and BBH (91.2% → 89.2%) while costing 67% more. Debate gave voting-sized gains at 2.5–2.8× voting's cost. A single reviewer was net-neutral everywhere. Under an equal output budget (GSM8K), returns were strongly negative and grew worse with every added call, because splitting the budget leaves each agent too little room to finish.
-3. **Is the extra cost justified?** For three-agent voting on a task where the single model scores around 75%, yes: about 3× the cost and no added latency bought +7.2 points (21 questions gained, 3 lost). On tasks a single model already solves at 95% or more, no architecture justified its cost.
+1. **When do multi-agent architectures outperform a single agent?** When the single agent is clearly below the ceiling, and mainly because they spend more compute. With no compute limit, they gave no measurable gain on GSM8K (98.4%), a modest gain on BBH (+4.4 points for debate, 88.0%), and a clear gain on MMLU-Pro (+5 to +7 points for voting and debate, 74.8%). The gains were concentrated in the subjects and tasks where the single agent was weakest, such as chemistry, law, long logical deductions, and bracket matching.
+2. **Under comparable compute, does collaboration itself help?** Not measurably. Matched on total tokens (input + output), neither debate nor sequential review beat independent voting on any benchmark (Section 2.8). Debate tied five voters on MMLU-Pro while using 2.4× more tokens, and one reviewer was worse than voting at the same tokens. Splitting a fixed output allowance across agents was strongly harmful (GSM8K, Section 2.6).
+3. **When do extra agents give diminishing or negative returns?** Early. Measured on the same samples, going from three to five voters added +2.8 points on MMLU-Pro and almost nothing on BBH or GSM8K, for 67% more cost. A single reviewer broke about as many answers as it fixed. Returns turn negative when agents must share a fixed budget, or when the extra tokens go to agents reading each other (debate) rather than to more independent answers.
+4. **Is the extra cost justified?** On a task where the single model scores around 75%, three to five independent voters bought about +5 points for 3–5× the cost and almost no added latency. On tasks a single model already solves at 95% or more, no architecture justified its cost.
 
-**Practical guidance from these results:** first measure the single agent. If it is already above about 95% accuracy, use it alone. If it is clearly below the ceiling, use three-way parallel voting. Do not go beyond about three agents, and do not split a fixed token budget across agents.
+**Practical guidance from these results:** first measure the single agent. If it is already above about 95% accuracy, use it alone. If it is clearly below the ceiling, spend extra compute on independent parallel voting (three voters, then five if the budget allows) rather than on debate or review. Do not split a fixed token budget across agents.
 
 ---
 
@@ -237,18 +292,18 @@ A single reviewer broke about as many answers as it fixed on every benchmark. A 
 | Coordinator–worker | Not done | Marked "if time permits" in the proposal. |
 | Agent counts 1 / 2 / 3 / 5 | **Partly done** | 1, 2, 3, and 5 agents were tested across the architectures (review 2 and 3, voting 3 and 5, debate 3). Not every architecture was tested at every count. |
 | GSM8K, MMLU-Pro, BBH | **Done** | 2,000 graded results per benchmark (GSM8K: 3,000 including the budget condition). |
-| Normal and equal-compute conditions | **Partly done** | Normal on all three benchmarks. Equal output budget on GSM8K only. Input tokens are not equalized. |
+| Normal and equal-compute conditions | **Done** | Normal condition on all three benchmarks. Equal total compute (input + output tokens), matched against self-consistency, on all three benchmarks. An output-only cap was also run on GSM8K as a stress test. A live run with a hard per-question total-token cap was not done (Section 5). |
 | Accuracy, tokens, latency, cost, consistency, gain per agent | **Done** | Reported with paired tests, bootstrap intervals, and Holm correction. |
 | Task-difficulty analysis | **Done** | Across benchmarks; within benchmarks by GSM8K solution steps, MMLU-Pro category, and BBH task. |
 | Failure-case analysis | **Done** | Gained/lost counts, review flips, and a case-by-case review of the GSM8K misses. |
 | Public deployment and dashboard | **Done (added)** | Not in the proposal; built in Weeks 1–9. The dashboard's benchmark mode supports GSM8K only. |
-| Reproducibility and statistics tooling | **Done (added)** | Provenance on every result row, dataset fingerprints, 21 offline unit tests. |
+| Reproducibility and statistics tooling | **Done (added)** | Provenance on every result row, dataset fingerprints, 22 offline unit tests. |
 
 ### Limitations
 
 - **One model.** All results are for Claude Haiku 4.5. The benchmark comparison suggests gains depend on how far the model is from the ceiling, but this was not tested by varying the model.
 - **Sample size.** 250 question slots per configuration per benchmark can detect differences of about 4–5 points or more. Smaller real effects (for example, voting-3 on BBH, +3.2 points) are not significant. Five seeds cannot produce a run-level sign-flip p-value below 0.0625, so significance claims rest on the item-level McNemar tests, with the seed-level pattern reported alongside.
-- **The equal budget limits output only, and was tested only on GSM8K.** It does not equalize input tokens, which grow in debate because agents read each other's solutions. It also splits the budget evenly. Smarter allocation could reduce the truncation penalty, so this result means "naive budget splitting is very costly," not "collaboration cannot work within a budget."
+- **The equal-compute comparison is matched on average, using recorded samples.** Section 2.8 compares each system with self-consistency at the same *mean* total tokens per question. It does not stop any single question from using more. The self-consistency curve is built from the five-voter answers, with each voter's tokens estimated as one fifth of the five-voter total. Debate used more tokens than five voters, so its baseline has less compute than debate does, which favours debate. The output-only cap (Section 2.6) splits its budget evenly; smarter allocation might reduce its truncation penalty.
 - **Prompt sensitivity.** The smoke test showed that a small change in answer-format wording moved BBH accuracy by 35 points (through missing `Final answer:` lines). The final prompts were checked for format compliance (2 empty single-agent answers in 250 on BBH, 0 on MMLU-Pro), but all architectures depend on the same prompt and grader.
 - **Zero-shot BBH.** BBH is usually evaluated with 3-shot chain-of-thought prompts. Zero-shot scores are not directly comparable with published numbers.
 - **Only one debate round and one debate size** were tested.
@@ -263,19 +318,20 @@ From `backend/` with `LLM_API_KEY` set. Datasets download on first use into `bac
 ```bash
 for s in 11 23 37 41 53; do
   python run_experiments.py --dataset gsm8k --n 50 --seed $s                      # GSM8K, normal
-  python run_experiments.py --dataset gsm8k --n 50 --seed $s --token-budget 1200  # GSM8K, equal output budget
+  python run_experiments.py --dataset gsm8k --n 50 --seed $s --token-budget 1200  # GSM8K, output-only cap
   python run_experiments.py --dataset mmlu_pro --n 50 --seed $s --max-tokens 2048 # MMLU-Pro, normal
   python run_experiments.py --dataset bbh --n 50 --seed $s                        # BBH, normal
 done
 # One analysis per benchmark and condition, e.g.:
 python analyze_results.py results/mmlu_pro_<run ids>.jsonl --output-prefix results/analysis/final_mmlu_pro --bootstrap-iterations 2000 --seed 23
 python breakdown.py results/<run files>.jsonl > results/analysis/final_breakdown.json
+python compute_matched.py results/mmlu_pro_<run ids>.jsonl                       # equal total compute (Section 2.8)
 python -m unittest discover -s tests                                             # offline, no model calls
 ```
 
 Running all twenty runs in parallel took about 3 hours of wall time in total and cost ≈ $41. The run IDs for this report are saved locally under `backend/results/` (which is gitignored):
 
-| Seed | GSM8K normal | GSM8K equal budget | MMLU-Pro | BBH |
+| Seed | GSM8K normal | GSM8K output cap | MMLU-Pro | BBH |
 |---:|---|---|---|---|
 | 11 | `gsm8k_20261128T191235Z_9780ed81` | `gsm8k_20261128T191338Z_b1b25e7c` | `mmlu_pro_20261128T204122Z_85e67659` | `bbh_20261128T204121Z_eb2a2864` |
 | 23 | `gsm8k_20261128T191235Z_e92915ff` | `gsm8k_20261128T191338Z_0d81fb78` | `mmlu_pro_20261128T204122Z_ad5add78` | `bbh_20261128T204121Z_6b923572` |
@@ -289,9 +345,9 @@ Dataset fingerprints (SHA-256 prefixes): GSM8K `3730d312`, MMLU-Pro `09050017`, 
 
 ## 5. Future Plans to Improve the Project
 
-1. **Run the equal-budget condition on MMLU-Pro and BBH.** This is the clearest open question. On GSM8K the budget only showed losses because there was no gain to protect. On MMLU-Pro, where voting gains 7 points without a limit, the important question is whether any of that gain survives when compute is held equal.
+1. **Run a live hard total-token budget.** Enforce a per-question cap on input + output tokens while the system runs (count each call's input before sending it and give it only the remaining allowance), and run it on MMLU-Pro, where the gains are. This would confirm the matched comparison in Section 2.8 with a budget no question can exceed, and extend the self-consistency curve beyond five voters so debate can be compared at its own token level.
 2. **Vary the model's strength.** Repeat the study with a weaker or smaller model and with a stronger one. This would test the "gain grows with headroom" pattern directly, rather than only across benchmarks. Because `LLM_MODEL` and the price variables are configurable, this needs no code changes.
-3. **Make equal-budget comparisons fairer.** Equalize total tokens (input and output), not only output. Try budget-aware prompts (a short final answer first, then reasoning) and uneven allocation (for example, a long solver budget and short reviewer budgets).
+3. **Make budgeted collaboration smarter.** Try budget-aware prompts (a short final answer first, then reasoning), uneven allocation (for example, a long solver budget and short reviewer budgets), and debates that share short summaries instead of full solutions, to see whether any collaborative design can beat independent voting at equal total compute.
 4. **Add harder math sets.** GSM8K-Hard and competition math (MATH) would give a math benchmark below the ceiling. MATH needs a grader for symbolic answers (fractions, expressions), which the current grader does not support.
 5. **Complete the design grid.** Test every architecture at 2, 3, and 5 agents, run debate with 2–3 rounds, add the coordinator–worker architecture, and try heterogeneous teams (different models or personas), which may reduce correlated errors.
 6. **Increase statistical power.** Use at least 10 seeds and more questions per seed so the run-level test can reach conventional significance and smaller effects (such as voting-3 on BBH) can be confirmed or ruled out.
@@ -307,10 +363,11 @@ Dataset fingerprints (SHA-256 prefixes): GSM8K `3730d312`, MMLU-Pro `09050017`, 
 3. Suzgun, M., et al. (2022). "Challenging BIG-Bench Tasks and Whether Chain-of-Thought Can Solve Them." *arXiv:2210.09261*. (BIG-Bench Hard)
 4. Du, Y., Li, S., Torralba, A., Tenenbaum, J. B., & Mordatch, I. (2023). "Improving Factuality and Reasoning in Language Models through Multiagent Debate." *arXiv:2305.14325*.
 5. Wang, X., et al. (2023). "Self-Consistency Improves Chain of Thought Reasoning in Language Models." *ICLR 2023*. (Majority voting over sampled solutions)
-6. Wilson, E. B. (1927). "Probable Inference, the Law of Succession, and Statistical Inference." *Journal of the American Statistical Association*, 22(158), 209–212.
-7. Efron, B. (1979). "Bootstrap Methods: Another Look at the Jackknife." *The Annals of Statistics*, 7(1), 1–26.
-8. McNemar, Q. (1947). "Note on the Sampling Error of the Difference between Correlated Proportions or Percentages." *Psychometrika*, 12, 153–157.
-9. Holm, S. (1979). "A Simple Sequentially Rejective Multiple Test Procedure." *Scandinavian Journal of Statistics*, 6(2), 65–70.
-10. Ernst, M. D. (2004). "Permutation Methods: A Basis for Exact Inference." *Statistical Science*, 19(4), 676–685.
+6. Wang, Q., et al. (2024). "Rethinking the Bounds of LLM Reasoning: Are Multi-Agent Discussions the Key?" *ACL 2024*, arXiv:2402.18272. (Compares multi-agent discussion with strong single-agent baselines)
+7. Wilson, E. B. (1927). "Probable Inference, the Law of Succession, and Statistical Inference." *Journal of the American Statistical Association*, 22(158), 209–212.
+8. Efron, B. (1979). "Bootstrap Methods: Another Look at the Jackknife." *The Annals of Statistics*, 7(1), 1–26.
+9. McNemar, Q. (1947). "Note on the Sampling Error of the Difference between Correlated Proportions or Percentages." *Psychometrika*, 12, 153–157.
+10. Holm, S. (1979). "A Simple Sequentially Rejective Multiple Test Procedure." *Scandinavian Journal of Statistics*, 6(2), 65–70.
+11. Ernst, M. D. (2004). "Permutation Methods: A Basis for Exact Inference." *Statistical Science*, 19(4), 676–685.
 
 Earlier reports: [Midterm](midterm_report.md), [Progress Report 4](progress_report_4.md), [Progress Report 5](progress_report_5.md).

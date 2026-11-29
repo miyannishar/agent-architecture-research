@@ -16,6 +16,7 @@ sys.modules.setdefault("litellm", litellm_stub)
 from agents.architectures import extract_answer, normalize_answer  # noqa: E402
 from benchmarks import bbh_format_hints, bbh_target, gsm8k_steps_bucket, mmlu_pro_question  # noqa: E402
 from breakdown import breakdown  # noqa: E402
+from compute_matched import compare  # noqa: E402
 
 
 def graded(model_text: str, q: dict) -> bool:
@@ -81,6 +82,22 @@ class BenchmarkFormatTests(unittest.TestCase):
         single = next(f for f in result["flips"] if f["config"] == "single_agent:1")
         self.assertEqual((single["empty_answers"], single["n"]), (1, 1))
         self.assertEqual(result["accuracy_by_group"][0]["group"], "navigate")
+
+    def test_compute_matched_interpolates_self_consistency_at_equal_total_tokens(self):
+        def row(config, qid, correct, tokens, trace=None):
+            return {"dataset": "x", "mode": "normal", "config": config, "seed": 1, "qid": qid, "gold": "A",
+                    "correct": correct, "tokens": tokens, "trace": trace or []}
+        # Both questions: k=1 voter wrong, k>=3 right (k=2 ties to the first answer, wrong). 5 voters = 1,000 tokens.
+        rows = [row("parallel_voting:5", q, True, 1000, ["B", "A", "A", "C", "A"]) for q in (1, 2)]
+        rows += [row("debate:3", 1, True, 500), row("debate:3", 2, False, 500),  # 500 tokens = k 2.5
+                 row("debate:5", 1, True, 3000), row("debate:5", 2, True, 3000)]  # beyond 5 voters
+        res = {r["config"]: r for r in compare(rows, n_boot=50)}
+        d3 = res["debate:3"]
+        self.assertEqual(d3["matched_k"], "2-3")
+        self.assertAlmostEqual(d3["matched_self_consistency_accuracy"], 0.5)  # halfway between k=2 (0) and k=3 (1)
+        self.assertAlmostEqual(d3["delta_vs_matched"], 0.0)
+        self.assertTrue(res["debate:5"]["baseline_has_less_compute"])
+        self.assertAlmostEqual(res["debate:5"]["matched_self_consistency_accuracy"], 1.0)
 
 
 if __name__ == "__main__":
