@@ -3,10 +3,13 @@
 Examples (from backend/, with LLM_API_KEY set):
   python run_experiments.py --n 50
   python run_experiments.py --n 50 --configs single_agent:1 parallel_voting:3 parallel_voting:5 debate:3
-  python run_experiments.py --n 50 --token-budget 3000     # equal-compute experiment
+  python run_experiments.py --n 50 --token-budget 3000     # output-only cap (stress test)
+  python run_experiments.py --n 50 --total-budget 4000     # equal total compute (input + output)
 
 --token-budget caps the *per-task* completion tokens: each call gets budget // calls_per_task, so a
-5-agent system gets 1/5 of the room a single agent has. Without it, systems use as much as they need.
+5-agent system gets 1/5 of the room a single agent has. Input tokens are not capped, so this is not equal compute.
+--total-budget caps each task's input + output tokens across all its calls (agents.llm.TokenBudget); calls that
+would not fit are skipped. Without either flag, systems use as much as they need (up to --max-tokens per call).
 """
 import argparse
 import csv
@@ -23,7 +26,7 @@ load_dotenv()
 from agents.architectures import ARCHITECTURES, calls_per_task  # noqa: E402
 from agents.evaluator import run_agent_test  # noqa: E402
 from agents.llm import llm_configured, model_name  # noqa: E402
-from benchmarks import LOADERS, gsm8k_fingerprint  # noqa: E402
+from benchmarks import LOADERS, fingerprint  # noqa: E402
 from research_stats import wilson_interval  # noqa: E402
 
 DEFAULT_CONFIGS = [
@@ -46,14 +49,15 @@ def parse_config(cfg: str) -> tuple[str, int]:
         raise ValueError(f"Unknown architecture {architecture!r}; choose from {', '.join(ARCHITECTURES)}.")
     if architecture == "single_agent" and num_agents != 1:
         raise ValueError("single_agent must use exactly one agent.")
-    if architecture != "single_agent" and not 2 <= num_agents <= 5:
-        raise ValueError(f"{architecture} must use between 2 and 5 agents.")
+    max_agents = 12 if architecture == "parallel_voting" else 5  # wide voting extends the self-consistency curve
+    if architecture != "single_agent" and not 2 <= num_agents <= max_agents:
+        raise ValueError(f"{architecture} must use between 2 and {max_agents} agents.")
     return architecture, num_agents
 
 
 def validate_args(args) -> list[str]:
-    if not 1 <= args.n <= 1319:
-        raise ValueError("--n must be between 1 and the 1,319 available GSM8K test questions.")
+    if args.n < 1:
+        raise ValueError("--n must be at least 1 (samples are capped at the dataset size).")
     if args.seed < 0:
         raise ValueError("--seed must be non-negative.")
     if not 1 <= args.rounds <= 3:
@@ -62,6 +66,10 @@ def validate_args(args) -> list[str]:
         raise ValueError("--max-tokens must be between 64 and 4096.")
     if args.token_budget < 0:
         raise ValueError("--token-budget must be non-negative.")
+    if args.total_budget and not 256 <= args.total_budget <= 100_000:
+        raise ValueError("--total-budget must be between 256 and 100000 tokens.")
+    if args.total_budget and args.token_budget:
+        raise ValueError("Use either --token-budget or --total-budget, not both.")
     parsed = [parse_config(config) for config in args.configs]
     configs = [f"{architecture}:{count}" for architecture, count in parsed]
     if len(configs) != len(set(configs)):
@@ -84,9 +92,7 @@ def validate_args(args) -> list[str]:
 
 def run(args) -> list[dict]:
     questions = LOADERS[args.dataset](args.n, args.seed)
-    dataset = gsm8k_fingerprint() if args.dataset == "gsm8k" else {
-        "name": args.dataset, "sha256": None, "rows": None,
-    }
+    dataset = fingerprint(args.dataset)
     run_id = f"{args.dataset}_{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}_{uuid.uuid4().hex[:8]}"
     created_at = datetime.now(timezone.utc).isoformat()
     rows = []
@@ -107,14 +113,15 @@ def run(args) -> list[dict]:
                        "run_id": run_id, "created_at": created_at, "dataset": args.dataset,
                        "dataset_sha256": dataset["sha256"], "dataset_rows": dataset["rows"],
                        "seed": args.seed, "model": model_name(),
-                       "mode": "output_cap" if args.token_budget else "normal",
+                       "mode": "output_cap" if args.token_budget else "total_budget" if args.total_budget else "normal",
+                       "total_budget": args.total_budget or None,
                        "config": cfg, "architecture": arch, "num_agents": n_agents, "rounds": args.rounds,
-                       "qid": q["id"], "gold": q["answer"], "max_tokens_per_call": max_tokens,
+                       "qid": q["id"], "group": q.get("group"), "gold": q["answer"], "max_tokens_per_call": max_tokens,
                 }
                 start = time.time()
                 try:
                     res = run_agent_test(arch, q["prompt"], num_agents=n_agents, rounds=args.rounds,
-                                         max_tokens=max_tokens)
+                                         max_tokens=max_tokens, total_budget=args.total_budget)
                     row.update(pred=res.final_answer, correct=res.final_answer == q["answer"], trace=res.trace,
                                calls=res.usage.calls, input_tokens=res.usage.input_tokens,
                                output_tokens=res.usage.output_tokens, tokens=res.usage.total_tokens,
@@ -192,7 +199,8 @@ def main():
     p.add_argument("--configs", nargs="+", default=DEFAULT_CONFIGS, help="architecture:num_agents")
     p.add_argument("--rounds", type=int, default=1, help="debate rounds")
     p.add_argument("--max-tokens", type=int, default=1024, help="per-call completion cap (normal condition)")
-    p.add_argument("--token-budget", type=int, default=0, help="per-task completion budget (equal-compute mode)")
+    p.add_argument("--token-budget", type=int, default=0, help="per-task completion budget (output-only cap)")
+    p.add_argument("--total-budget", type=int, default=0, help="per-task input+output token cap (equal total compute)")
     args = p.parse_args()
 
     if not llm_configured():
@@ -217,6 +225,7 @@ def main():
         "configs": args.configs, "rounds": args.rounds,
         "max_tokens": args.max_tokens if not args.token_budget else None,
         "output_budget": args.token_budget or None,
+        "total_budget": args.total_budget or None,
     })
     summary_path = RESULTS_DIR / f"{run_id}_summary.json"
     summary_path.write_text(json.dumps({**metadata, "summaries": summary}, indent=2))

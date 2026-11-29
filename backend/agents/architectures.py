@@ -4,12 +4,14 @@ so differences in results come from the architecture, not implementation details
 `num_agents` means: single=1, parallel_voting=N voters, sequential_review=1 solver + (N-1) reviewers,
 debate=N debaters (each answers, then revises after seeing the others, `rounds` times).
 """
+from __future__ import annotations
+
 import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from agents.llm import Usage, chat
+from agents.llm import TokenBudget, Usage, chat
 
 ARCHITECTURES = ("single_agent", "parallel_voting", "sequential_review", "debate")
 
@@ -78,16 +80,18 @@ def _majority(answers: list[str]) -> str:
     return counts.most_common(1)[0][0]  # ties resolve to the earliest answer (Counter keeps insertion order)
 
 
-def single_agent(prompt: str, max_tokens: int, **_) -> AgentResult:
-    r = chat(SOLVE_SYSTEM, prompt, temperature=0.0, max_tokens=max_tokens)
+def single_agent(prompt: str, max_tokens: int, budget: TokenBudget | None = None, **_) -> AgentResult:
+    r = chat(SOLVE_SYSTEM, prompt, temperature=0.0, max_tokens=max_tokens, budget=budget)
     ans = normalize_answer(extract_answer(r.text))
     return AgentResult(r.text, ans, r.usage, [ans])
 
 
-def parallel_voting(prompt: str, max_tokens: int, num_agents: int = 3, **_) -> AgentResult:
+def parallel_voting(prompt: str, max_tokens: int, num_agents: int = 3, budget: TokenBudget | None = None,
+                    **_) -> AgentResult:
     # Independent samples need temperature > 0, otherwise all voters return the same answer.
     with ThreadPoolExecutor(max_workers=num_agents) as pool:
-        results = list(pool.map(lambda _i: chat(SOLVE_SYSTEM, prompt, temperature=0.7, max_tokens=max_tokens),
+        results = list(pool.map(lambda _i: chat(SOLVE_SYSTEM, prompt, temperature=0.7, max_tokens=max_tokens,
+                                                     budget=budget),
                                 range(num_agents)))
     usage = Usage()
     answers = []
@@ -100,23 +104,29 @@ def parallel_voting(prompt: str, max_tokens: int, num_agents: int = 3, **_) -> A
     return AgentResult(output, winner, usage, answers)
 
 
-def sequential_review(prompt: str, max_tokens: int, num_agents: int = 2, **_) -> AgentResult:
+def sequential_review(prompt: str, max_tokens: int, num_agents: int = 2, budget: TokenBudget | None = None,
+                      **_) -> AgentResult:
     usage = Usage()
-    current = chat(SOLVE_SYSTEM, prompt, temperature=0.0, max_tokens=max_tokens)
+    current = chat(SOLVE_SYSTEM, prompt, temperature=0.0, max_tokens=max_tokens, budget=budget)
     usage.add(current.usage)
     trace = [normalize_answer(extract_answer(current.text))]
     for _i in range(max(num_agents - 1, 0)):
         review_prompt = f"Task:\n{prompt}\n\nPrevious solution:\n{current.text}"
-        current = chat(REVIEW_SYSTEM, review_prompt, temperature=0.0, max_tokens=max_tokens)
+        reviewed = chat(REVIEW_SYSTEM, review_prompt, temperature=0.0, max_tokens=max_tokens, budget=budget)
+        if reviewed.skipped:  # no budget left for this reviewer: keep the last answer
+            break
+        current = reviewed
         usage.add(current.usage)
         trace.append(normalize_answer(extract_answer(current.text)))
     return AgentResult(current.text, trace[-1], usage, trace)
 
 
-def debate(prompt: str, max_tokens: int, num_agents: int = 3, rounds: int = 1, **_) -> AgentResult:
+def debate(prompt: str, max_tokens: int, num_agents: int = 3, rounds: int = 1,
+           budget: TokenBudget | None = None, **_) -> AgentResult:
     usage = Usage()
     with ThreadPoolExecutor(max_workers=num_agents) as pool:
-        solutions = list(pool.map(lambda _i: chat(SOLVE_SYSTEM, prompt, temperature=0.7, max_tokens=max_tokens),
+        solutions = list(pool.map(lambda _i: chat(SOLVE_SYSTEM, prompt, temperature=0.7, max_tokens=max_tokens,
+                                                   budget=budget),
                                   range(num_agents)))
         for r in solutions:
             usage.add(r.usage)
@@ -127,10 +137,12 @@ def debate(prompt: str, max_tokens: int, num_agents: int = 3, rounds: int = 1, *
                 others = "\n\n".join(f"Agent {j + 1}:\n{s.text}" for j, s in enumerate(solutions) if j != i)
                 return chat(DEBATE_SYSTEM, f"Task:\n{prompt}\n\nYour solution:\n{solutions[i].text}\n\n"
                                            f"Other agents' solutions:\n{others}",
-                            temperature=0.7, max_tokens=max_tokens)
-            solutions = list(pool.map(revise, range(num_agents)))
-            for r in solutions:
+                            temperature=0.7, max_tokens=max_tokens, budget=budget)
+            revised = list(pool.map(revise, range(num_agents)))
+            for r in revised:
                 usage.add(r.usage)
+            # An agent the budget could not afford to revise keeps its previous solution.
+            solutions = [old if new.skipped else new for old, new in zip(solutions, revised)]
             trace = [normalize_answer(extract_answer(r.text)) for r in solutions]
 
     winner = _majority(trace)

@@ -1,5 +1,9 @@
 """Single LLM entry point so every architecture uses the same model, key and cost accounting."""
+from __future__ import annotations
+
+import math
 import os
+import threading
 import time
 import logging
 from dataclasses import dataclass, field
@@ -50,10 +54,59 @@ class Usage:
 class ChatResult:
     text: str
     usage: Usage = field(default_factory=Usage)
+    skipped: bool = False  # True when a TokenBudget had no room for this call (no model call was made)
 
 
-def chat(system: str, user: str, temperature: float = 0.0, max_tokens: int = 1024) -> ChatResult:
-    """One model call. Raises on failure (callers must not hide errors, or benchmarks get silently skewed)."""
+class TokenBudget:
+    """Hard per-question cap on TOTAL tokens (input + output) shared by every call of one architecture run.
+
+    Each call reserves an equal share of what is still unreserved (remaining // calls left), so parallel calls
+    split evenly and unused tokens roll over to later calls. Its output cap is that share minus its estimated
+    input. A call whose input alone leaves under MIN_OUTPUT tokens is skipped, not sent.
+    """
+    MIN_OUTPUT = 64
+
+    def __init__(self, total: int, calls: int):
+        self.total, self.remaining, self.calls_left = total, total, calls
+        self.used = 0
+        self._lock = threading.Lock()
+
+    def reserve(self, est_input: int, max_tokens: int) -> tuple[int, int]:
+        """(output cap, tokens reserved); (0, 0) means skip the call."""
+        with self._lock:
+            share = self.remaining // max(self.calls_left, 1)
+            self.calls_left -= 1
+            out = min(max_tokens, share - est_input)
+            if out < self.MIN_OUTPUT:
+                return 0, 0
+            self.remaining -= est_input + out
+            return out, est_input + out
+
+    def settle(self, reserved: int, used: int) -> None:
+        with self._lock:
+            self.remaining += reserved - used
+            self.used += used
+
+
+def estimate_input_tokens(system: str, user: str) -> int:
+    """Conservative input-token estimate. LiteLLM undercounts Claude input by 5-17% (measured), hence the margin."""
+    n = litellm.token_counter(model=model_name(), messages=[{"role": "system", "content": system},
+                                                            {"role": "user", "content": user}])
+    return math.ceil(n * INPUT_ESTIMATE_MARGIN) + 16
+
+
+INPUT_ESTIMATE_MARGIN = float(os.getenv("LLM_INPUT_ESTIMATE_MARGIN", "1.2"))
+
+
+def chat(system: str, user: str, temperature: float = 0.0, max_tokens: int = 1024,
+         budget: TokenBudget | None = None) -> ChatResult:
+    """One model call. Raises on failure (callers must not hide errors, or benchmarks get silently skewed).
+    With a budget, the output cap comes from the budget and the call may be skipped (ChatResult.skipped)."""
+    reserved = 0
+    if budget is not None:
+        max_tokens, reserved = budget.reserve(estimate_input_tokens(system, user), max_tokens)
+        if not max_tokens:
+            return ChatResult(text="", skipped=True)
     last_exc: Exception | None = None
     for attempt in range(3):
         try:
@@ -82,4 +135,6 @@ def chat(system: str, user: str, temperature: float = 0.0, max_tokens: int = 102
     in_price, out_price = _price_per_token()
     usage = Usage(calls=1, input_tokens=in_tok, output_tokens=out_tok,
                   cost=in_tok * in_price + out_tok * out_price)
+    if budget is not None:
+        budget.settle(reserved, in_tok + out_tok)
     return ChatResult(text=response.choices[0].message.content or "", usage=usage)
