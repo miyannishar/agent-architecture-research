@@ -47,12 +47,17 @@ class BatchExperimentTests(unittest.TestCase):
 
     def test_configuration_validation_inserts_baseline_and_checks_budget(self):
         args = SimpleNamespace(n=4, seed=17, rounds=2, max_tokens=1024, token_budget=3000,
-                               configs=["debate:3"])
+                               total_budget=0, configs=["debate:3"])
         self.assertEqual(experiments.validate_args(args), ["single_agent:1", "debate:3"])
 
         args.token_budget = 100
         with self.assertRaisesRegex(ValueError, "64 completion tokens per call"):
             experiments.validate_args(args)
+
+        args.total_budget = 4000
+        with self.assertRaisesRegex(ValueError, "not both"):
+            experiments.validate_args(args)
+        args.total_budget = 0
 
         args.token_budget = 3000
         args.configs = ["single_agent", "single_agent:1"]
@@ -79,7 +84,7 @@ class BatchExperimentTests(unittest.TestCase):
 
     def test_run_persists_provenance_without_provider_calls(self):
         args = SimpleNamespace(dataset="gsm8k", n=1, seed=9, configs=["single_agent:1"], rounds=1,
-                               token_budget=0, max_tokens=256)
+                               token_budget=0, total_budget=0, max_tokens=256)
         result = SimpleNamespace(
             final_answer="42", trace=["42"],
             usage=SimpleNamespace(calls=1, input_tokens=10, output_tokens=5, total_tokens=15, cost=0.0001),
