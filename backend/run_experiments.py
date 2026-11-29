@@ -23,7 +23,7 @@ load_dotenv()
 from agents.architectures import ARCHITECTURES, calls_per_task  # noqa: E402
 from agents.evaluator import run_agent_test  # noqa: E402
 from agents.llm import llm_configured, model_name  # noqa: E402
-from benchmarks import LOADERS, gsm8k_fingerprint  # noqa: E402
+from benchmarks import LOADERS, fingerprint  # noqa: E402
 from research_stats import wilson_interval  # noqa: E402
 
 DEFAULT_CONFIGS = [
@@ -52,8 +52,8 @@ def parse_config(cfg: str) -> tuple[str, int]:
 
 
 def validate_args(args) -> list[str]:
-    if not 1 <= args.n <= 1319:
-        raise ValueError("--n must be between 1 and the 1,319 available GSM8K test questions.")
+    if args.n < 1:
+        raise ValueError("--n must be at least 1 (samples are capped at the dataset size).")
     if args.seed < 0:
         raise ValueError("--seed must be non-negative.")
     if not 1 <= args.rounds <= 3:
@@ -84,9 +84,7 @@ def validate_args(args) -> list[str]:
 
 def run(args) -> list[dict]:
     questions = LOADERS[args.dataset](args.n, args.seed)
-    dataset = gsm8k_fingerprint() if args.dataset == "gsm8k" else {
-        "name": args.dataset, "sha256": None, "rows": None,
-    }
+    dataset = fingerprint(args.dataset)
     run_id = f"{args.dataset}_{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}_{uuid.uuid4().hex[:8]}"
     created_at = datetime.now(timezone.utc).isoformat()
     rows = []
@@ -109,7 +107,7 @@ def run(args) -> list[dict]:
                        "seed": args.seed, "model": model_name(),
                        "mode": "output_cap" if args.token_budget else "normal",
                        "config": cfg, "architecture": arch, "num_agents": n_agents, "rounds": args.rounds,
-                       "qid": q["id"], "gold": q["answer"], "max_tokens_per_call": max_tokens,
+                       "qid": q["id"], "group": q.get("group"), "gold": q["answer"], "max_tokens_per_call": max_tokens,
                 }
                 start = time.time()
                 try:

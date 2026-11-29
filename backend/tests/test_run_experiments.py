@@ -90,7 +90,7 @@ class BatchExperimentTests(unittest.TestCase):
                 patch.dict(experiments.LOADERS, {"gsm8k": lambda n, seed: [
                     {"id": 7, "prompt": "What is 6 times 7?", "answer": "42"}
                 ]}),
-                patch.object(experiments, "gsm8k_fingerprint", return_value={
+                patch.object(experiments, "fingerprint", return_value={
                     "name": "gsm8k_test", "sha256": "abc123", "rows": 1319
                 }),
                 patch.object(experiments, "run_agent_test", return_value=result) as model_call,
